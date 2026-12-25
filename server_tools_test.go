@@ -191,7 +191,7 @@ func TestHelpEntries(t *testing.T) {
 
 func TestCommandDefinitionsAreValid(t *testing.T) {
 	m := NewSlashCommandManager(&DefaultLogger{})
-	defs := append(moderationCommands(), settingsCommand())
+	defs := append(moderationCommands(), settingsCommand(), logsCommand())
 	defs = append(defs, utilityCommands()...)
 	for _, c := range defs {
 		c.Permissions = []string{"user"}
@@ -234,6 +234,7 @@ func testServerStore(t *testing.T, store serverStore) {
 		t.Fatalf("empty settings: %+v, %v", g, err)
 	}
 	g.ModLogChannel, g.WelcomeChannel, g.WelcomeMessage, g.AutoRoles = "c1", "c2", "hi {user}", []string{"r1", "r2"}
+	g.Logs = logSettings{Channels: map[string]string{"roles": "c3"}, Off: []string{"voice_join"}, Bots: true, AlertRole: "r9"}
 	if err := store.SaveSettings(g); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +242,9 @@ func testServerStore(t *testing.T, store serverStore) {
 	got, err := store.Settings("g1")
 	if err != nil || got.ModLogChannel != "c1" || got.WelcomeMessage != "hi {user}" || strings.Join(got.AutoRoles, ",") != "r1,r2" {
 		t.Fatalf("saved settings: %+v, %v", got, err)
+	}
+	if got.logChannel("roles") != "c3" || strings.Join(got.Logs.Off, ",") != "voice_join" || !got.Logs.Bots || got.Logs.AlertRole != "r9" {
+		t.Fatalf("saved log settings: %+v", got.Logs)
 	}
 	got.AutoRoles = nil
 	if err := store.SaveSettings(got); err != nil {
@@ -285,6 +289,42 @@ func testServerStore(t *testing.T, store serverStore) {
 	if ok, _ := store.DeleteCase("g1", 1); ok {
 		t.Error("deleting twice should report false")
 	}
+
+	now := time.Now()
+	for n, id := range []string{"m1", "m2", "m3"} {
+		if err := store.AddLogPost(&logPost{MessageID: id, GuildID: "g1", ChannelID: "log1", Event: "case", Embed: "{}", PostedAt: now.Add(time.Duration(n) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := func(posts []logPost, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, p := range posts {
+			out = append(out, p.MessageID)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := ids(store.LogPosts("log1", []string{"m3", "m1", "other"})); got != "m1,m3" {
+		t.Errorf("chosen log posts: %s", got)
+	}
+	if err := store.MoveLogPost("m1", "m9"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MoveLogPosts("log1", "log2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(store.LogPosts("log1", nil)) + "|" + ids(store.LogPosts("log2", nil)); got != "|m9,m2,m3" {
+		t.Errorf("moved log posts: %s", got)
+	}
+	if err := store.PruneLogPosts(now.Add(90 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(store.LogPosts("log2", nil)); got != "m3" {
+		t.Errorf("after pruning: %s", got)
+	}
 }
 
 func TestMemServerStore(t *testing.T) {
@@ -309,6 +349,7 @@ func TestPostgresServerStore(t *testing.T) {
 	cleanup := func(db *sql.DB) {
 		db.Exec(`DELETE FROM ` + tableGuildSettings + ` WHERE guild_id IN ('g1', 'g2')`)
 		db.Exec(`DELETE FROM ` + tableModCases + ` WHERE guild_id IN ('g1', 'g2')`)
+		db.Exec(`DELETE FROM ` + tableLogPosts + ` WHERE guild_id = 'g1'`)
 	}
 	cleanup(db)
 	defer cleanup(db)
@@ -323,13 +364,10 @@ func TestSettingsCache(t *testing.T) {
 	if err := saveServerSettings(g); err != nil {
 		t.Fatal(err)
 	}
-	if messageLogChannel("cache-test", "general") != "log" {
-		t.Error("the message log should apply to other channels")
+	if got := serverSettings("cache-test"); got.logChannel(logMessages) != "log" || !got.isLogChannel("log") || got.isLogChannel("general") {
+		t.Errorf("a message log set up before /logs should still count: %+v", got)
 	}
-	if messageLogChannel("cache-test", "log") != "" {
-		t.Error("changes in the log channel itself must not be logged")
-	}
-	if !strings.Contains(describeSettings(serverSettings("cache-test")), "Message log: <#log>") {
+	if !strings.Contains(describeSettings(serverSettings("cache-test")), "Messages: <#log>") {
 		t.Error("describeSettings should show the message log")
 	}
 }
@@ -367,7 +405,7 @@ func TestChannelPermissions(t *testing.T) {
 // by default (Discord's default permissions) and checks again when used.
 func TestStaffCommandsHiddenByDefault(t *testing.T) {
 	everyone := map[string]bool{"serverinfo": true, "userinfo": true, "avatar": true, "roleinfo": true, "remind": true}
-	defs := append(moderationCommands(), settingsCommand(), announceCommand(), remindCommand())
+	defs := append(moderationCommands(), settingsCommand(), logsCommand(), announceCommand(), remindCommand())
 	defs = append(defs, utilityCommands()...)
 	for _, c := range defs {
 		if everyone[c.Name] != (c.DefaultPermissions == nil) {

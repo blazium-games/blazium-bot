@@ -6,20 +6,21 @@ import (
 	"time"
 )
 
-// Where per-server settings (log channels, welcome and goodbye messages, auto-roles) and
-// moderation cases are kept. Postgres in production (server_db.go); the in-memory store
+// Where per-server settings (logs, welcome and goodbye messages, auto-roles), moderation
+// cases and posted log entries are kept. Postgres in production (server_db.go); the in-memory store
 // below backs the tests.
 
 type guildSettings struct {
 	GuildID           string
-	ModLogChannel     string   // warns, timeouts, kicks, bans and purges
-	MemberLogChannel  string   // joins and leaves
-	MessageLogChannel string   // deleted and edited messages
+	ModLogChannel     string   // the moderation log: cases, and moderation done without the bot
+	MemberLogChannel  string   // the member log: joins, leaves, nicknames, roles
+	MessageLogChannel string   // the message log: deleted and edited messages
 	WelcomeChannel    string   // "" is off
 	WelcomeMessage    string   // with {user}, {username}, {server}, {count}
 	GoodbyeChannel    string   // "" is off
 	GoodbyeMessage    string   // same placeholders
 	AutoRoles         []string // given to every member who joins (bots are skipped)
+	Logs              logSettings
 }
 
 const (
@@ -59,6 +60,18 @@ type serverStore interface {
 	UpdateCaseReason(guildID string, number int64, reason string) (bool, error)
 	// DeleteCase removes a case (a warning given by mistake); false if there is no such case.
 	DeleteCase(guildID string, number int64) (bool, error)
+
+	// AddLogPost remembers a log entry the bot posted.
+	AddLogPost(p *logPost) error
+	// LogPosts are the remembered entries of a log channel, oldest first: those with the
+	// given message IDs, or all of them when messageIDs is nil.
+	LogPosts(channelID string, messageIDs []string) ([]logPost, error)
+	// MoveLogPost: an entry was posted again as another message.
+	MoveLogPost(messageID, newMessageID string) error
+	// MoveLogPosts: a log channel was made again as another channel.
+	MoveLogPosts(channelID, newChannelID string) error
+	// PruneLogPosts forgets the entries posted before a time.
+	PruneLogPosts(before time.Time) error
 }
 
 // servers is nil when the database is unavailable; settings and moderation history are then off.
@@ -69,15 +82,17 @@ type memServerStore struct {
 	next     int64
 	settings map[string]*guildSettings
 	cases    map[int64]*modCase
+	posts    map[string]logPost
 }
 
 func newMemServerStore() *memServerStore {
-	return &memServerStore{settings: map[string]*guildSettings{}, cases: map[int64]*modCase{}}
+	return &memServerStore{settings: map[string]*guildSettings{}, cases: map[int64]*modCase{}, posts: map[string]logPost{}}
 }
 
 func copySettings(g *guildSettings) *guildSettings {
 	c := *g
 	c.AutoRoles = append([]string(nil), g.AutoRoles...)
+	c.Logs = g.Logs.copy()
 	return &c
 }
 
@@ -172,6 +187,60 @@ func (m *memServerStore) DeleteCase(guildID string, number int64) (bool, error) 
 	}
 	delete(m.cases, c.ID)
 	return true, nil
+}
+
+func (m *memServerStore) AddLogPost(p *logPost) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.posts[p.MessageID] = *p
+	return nil
+}
+
+func (m *memServerStore) LogPosts(channelID string, messageIDs []string) ([]logPost, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []logPost{}
+	for _, p := range m.posts {
+		if p.ChannelID == channelID && (messageIDs == nil || containsString(messageIDs, p.MessageID)) {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].PostedAt.Before(out[b].PostedAt) })
+	return out, nil
+}
+
+func (m *memServerStore) MoveLogPost(messageID, newMessageID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.posts[messageID]; ok {
+		delete(m.posts, messageID)
+		p.MessageID = newMessageID
+		m.posts[newMessageID] = p
+	}
+	return nil
+}
+
+func (m *memServerStore) MoveLogPosts(channelID, newChannelID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.posts {
+		if p.ChannelID == channelID {
+			p.ChannelID = newChannelID
+			m.posts[id] = p
+		}
+	}
+	return nil
+}
+
+func (m *memServerStore) PruneLogPosts(before time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, p := range m.posts {
+		if p.PostedAt.Before(before) {
+			delete(m.posts, id)
+		}
+	}
+	return nil
 }
 
 // ============================================================================

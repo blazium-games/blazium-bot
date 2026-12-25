@@ -86,6 +86,7 @@ type guildRoleFacts struct {
 	Roles          map[string]*discordgo.Role
 	BotTop         int  // position of the bot's highest role
 	BotManageRoles bool // the bot has Manage Roles (or Administrator)
+	BotPermissions int64
 }
 
 // roleProblem is why the bot must not (or cannot) hand out role; "" if it's fine.
@@ -385,6 +386,7 @@ func loadRoleFacts(s *discordgo.Session, guildID string) (*guildRoleFacts, error
 		Roles:          roles,
 		BotTop:         topPosition(me.Roles, roles),
 		BotManageRoles: perms&(discordgo.PermissionManageRoles|discordgo.PermissionAdministrator) != 0,
+		BotPermissions: perms,
 	}, nil
 }
 
@@ -497,7 +499,23 @@ func applySignupClick(s *discordgo.Session, i *discordgo.InteractionCreate, pane
 			return "", err
 		}
 	}
+	go logPanelRoles(s, i, panel, click)
 	return click.Message, nil
+}
+
+// logPanelRoles tells the server logs which roles a panel gave and took.
+func logPanelRoles(s *discordgo.Session, i *discordgo.InteractionCreate, panel *signupPanel, click signupClick) {
+	did := []string{}
+	if click.Add != "" {
+		did = append(did, "got "+roleMention(click.Add))
+	}
+	if len(click.Remove) > 0 {
+		did = append(did, "gave up "+mentionAll(click.Remove))
+	}
+	if len(did) > 0 {
+		logBotAction(s, i.GuildID, "bot_panel_role", "🎟️ Sign-up panel",
+			fmt.Sprintf("%s %s from panel #%d **%s**.", logWho(i.Member.User), strings.Join(did, " and "), panel.ID, panel.Title), i.Member)
+	}
 }
 
 // handleSignupRoleDelete: a deleted role's buttons would be dead, so remove them and redraw.

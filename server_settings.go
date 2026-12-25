@@ -7,11 +7,11 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// /settings: one place for a server's log channels, welcome and goodbye messages and
-// auto-roles. Shown by default to Manage Server, like the other setup commands.
+// /settings: one place for a server's welcome and goodbye messages and auto-roles. Shown by
+// default to Manage Server, like the other setup commands. Logs have their own command,
+// /logs (server_logs.go).
 //
 //	/settings show
-//	/settings logs      mod_log, member_log, message_log, or turn one off
 //	/settings welcome   channel and message for new members (with a test send)
 //	/settings goodbye   channel and message for members who leave
 //	/settings autorole add|remove   roles every new member gets
@@ -24,11 +24,6 @@ const (
 )
 
 func settingsCommand() *SlashCommandHandler {
-	logChannels := []discordgo.ChannelType{discordgo.ChannelTypeGuildText}
-	off := strOpt("turn_off", "Stop one of the logs", false, 0)
-	off.Choices = []*discordgo.ApplicationCommandOptionChoice{
-		{Name: "Mod log", Value: "mod"}, {Name: "Member log", Value: "member"}, {Name: "Message log", Value: "message"}, {Name: "All logs", Value: "all"},
-	}
 	greeting := func(name, who string) *discordgo.ApplicationCommandOption {
 		return sub(name, "Set up the message posted when a member "+who,
 			channelOpt("channel", "Where to post it", false, panelTextChannels...),
@@ -38,17 +33,10 @@ func settingsCommand() *SlashCommandHandler {
 		)
 	}
 	return &SlashCommandHandler{
-		Name: "settings", Description: "Set up log channels, welcome and goodbye messages and auto-roles",
+		Name: "settings", Description: "Set up welcome and goodbye messages and auto-roles",
 		Handler: handleSettingsCommand, DefaultPermissions: &permManageGuild,
 		Options: []*discordgo.ApplicationCommandOption{
 			sub("show", "Show this server's settings"),
-			sub("logs", "Pick log channels. Only the options you fill in change.",
-				channelOpt("mod_log", "Warnings, timeouts, kicks, bans, purges and locks", false, logChannels...),
-				channelOpt("member_log", "Members joining and leaving", false, logChannels...),
-				channelOpt("message_log", "Deleted and edited messages (keep it staff-only)", false, logChannels...),
-				off,
-				boolOpt("allow_public", "Allow a message log everyone can see (not recommended)"),
-			),
 			greeting("welcome", "joined"),
 			greeting("goodbye", "left"),
 			{
@@ -95,8 +83,7 @@ func channelOrOff(id string) string {
 // describeSettings is /settings show.
 func describeSettings(g *guildSettings) string {
 	var b strings.Builder
-	b.WriteString("**Logs**\n")
-	fmt.Fprintf(&b, "Mod log: %s\nMember log: %s\nMessage log: %s\n\n", channelOrOff(g.ModLogChannel), channelOrOff(g.MemberLogChannel), channelOrOff(g.MessageLogChannel))
+	fmt.Fprintf(&b, "**Logs** (change them with `/logs`)\n%s\n\n", strings.Join(logChannelLines(g), "\n"))
 	fmt.Fprintf(&b, "**Welcome**: %s\n", channelOrOff(g.WelcomeChannel))
 	if g.WelcomeChannel != "" {
 		fmt.Fprintf(&b, "> %s\n", strings.ReplaceAll(orDefault(g.WelcomeMessage, defaultWelcomeMessage), "\n", "\n> "))
@@ -111,13 +98,11 @@ func describeSettings(g *guildSettings) string {
 	} else {
 		b.WriteString(mentionAll(g.AutoRoles))
 	}
-	if (g.MemberLogChannel != "" || g.WelcomeChannel != "" || g.GoodbyeChannel != "" || len(g.AutoRoles) > 0) && !memberEventsEnabled() {
+	if (g.WelcomeChannel != "" || g.GoodbyeChannel != "" || len(g.AutoRoles) > 0) && !memberEventsEnabled() {
 		b.WriteString("\n\n⚠️ Joins and leaves aren't being received: the bot's host must turn on the Server Members intent " +
 			"(Discord Developer Portal, and DISCORD_MEMBERS_INTENT=true).")
 	}
-	if g.MessageLogChannel != "" && !messageContentEnabled() {
-		b.WriteString("\n\n⚠️ Without the Message Content intent (DISCORD_MESSAGE_CONTENT_INTENT=true), the message log can't show what was said.")
-	}
+	b.WriteString(logIntentWarnings(g))
 	return b.String()
 }
 
@@ -170,68 +155,12 @@ func runSettings(s *discordgo.Session, i *discordgo.InteractionCreate, sub strin
 	switch sub {
 	case "show":
 		return describeSettings(g), nil
-	case "logs":
-		return settingsLogs(s, i, g, opts)
 	case "welcome", "goodbye":
 		return settingsGreeting(s, i, g, sub, opts)
 	case "autorole add", "autorole remove":
 		return settingsAutoRole(s, i, g, sub, opts)
 	}
 	return "", userErrorf("Unknown setting.")
-}
-
-func settingsLogs(s *discordgo.Session, i *discordgo.InteractionCreate, g *guildSettings, opts cmdOpts) (string, error) {
-	allowPublic, _ := optBool(opts, "allow_public")
-	changed := []string{}
-	set := func(option, label string, target *string, staffOnly bool) error {
-		ch := optChannel(i, opts, option)
-		if ch == nil {
-			return nil
-		}
-		if err := checkPanelChannel(s, ch.ID); err != nil {
-			return err
-		}
-		if staffOnly && !allowPublic && everyoneCanSee(s, i.GuildID, ch.ID) {
-			return userErrorf("Everyone can see <#%s>, and the message log shows deleted messages. Pick a staff-only channel, or add `allow_public:True` if you're sure.", ch.ID)
-		}
-		*target = ch.ID
-		changed = append(changed, fmt.Sprintf("%s: <#%s>", label, ch.ID))
-		return nil
-	}
-	if err := set("mod_log", "Mod log", &g.ModLogChannel, false); err != nil {
-		return "", err
-	}
-	if err := set("member_log", "Member log", &g.MemberLogChannel, false); err != nil {
-		return "", err
-	}
-	if err := set("message_log", "Message log", &g.MessageLogChannel, true); err != nil {
-		return "", err
-	}
-	switch off, _ := optString(opts, "turn_off"); off {
-	case "mod":
-		g.ModLogChannel = ""
-		changed = append(changed, "Mod log: off")
-	case "member":
-		g.MemberLogChannel = ""
-		changed = append(changed, "Member log: off")
-	case "message":
-		g.MessageLogChannel = ""
-		changed = append(changed, "Message log: off")
-	case "all":
-		g.ModLogChannel, g.MemberLogChannel, g.MessageLogChannel = "", "", ""
-		changed = append(changed, "All logs: off")
-	}
-	if len(changed) == 0 {
-		return "", userErrorf("Pick a channel for at least one log, or a log to turn off.")
-	}
-	if err := saveServerSettings(g); err != nil {
-		return "", err
-	}
-	msg := "Saved.\n" + strings.Join(changed, "\n")
-	if g.MemberLogChannel != "" && !memberEventsEnabled() {
-		msg += "\n\n⚠️ The member log needs the Server Members intent, which isn't on for this bot yet. Ask whoever hosts it."
-	}
-	return msg, nil
 }
 
 func settingsGreeting(s *discordgo.Session, i *discordgo.InteractionCreate, g *guildSettings, which string, opts cmdOpts) (string, error) {

@@ -301,22 +301,28 @@ func everyoneCanSee(s *discordgo.Session, guildID, channelID string) bool {
 			return false
 		}
 	}
+	if ch.Type == discordgo.ChannelTypeGuildPrivateThread {
+		return false
+	}
+	if ch.IsThread() { // a public thread is as open as the channel it is in
+		return everyoneCanSee(s, guildID, ch.ParentID)
+	}
+	return everyoneSees(guild, ch)
+}
+
+// everyoneSees: @everyone has View Channel in ch (not a thread).
+func everyoneSees(guild *discordgo.Guild, ch *discordgo.Channel) bool {
 	var perms int64
 	for _, r := range guild.Roles {
-		if r.ID == guildID {
+		if r.ID == guild.ID {
 			perms = r.Permissions
 		}
 	}
 	if perms&discordgo.PermissionAdministrator != 0 {
 		return true
 	}
-	for _, o := range ch.PermissionOverwrites {
-		if o.Type == discordgo.PermissionOverwriteTypeRole && o.ID == guildID {
-			perms &^= o.Deny
-			perms |= o.Allow
-		}
-	}
-	return perms&discordgo.PermissionViewChannel != 0
+	allow, deny := everyoneOverwrite(ch, guild.ID)
+	return (perms&^deny|allow)&discordgo.PermissionViewChannel != 0
 }
 
 // checkTicketCategory: the bot must be able to make and manage channels there.

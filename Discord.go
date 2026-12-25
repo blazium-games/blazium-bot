@@ -289,6 +289,7 @@ func registerAllCommands() error {
 	registerForms()
 	registerModeration()
 	registerServerSettings()
+	registerServerLogs()
 	registerUtility()
 	registerAnnounce()
 	registerReminders()

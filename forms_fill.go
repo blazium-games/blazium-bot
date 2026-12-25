@@ -555,6 +555,8 @@ func giveAcceptRole(s *discordgo.Session, f *appForm, member *discordgo.Member) 
 	if err := s.GuildMemberRoleAdd(f.GuildID, member.User.ID, role.ID, discordgo.WithAuditLogReason("Submission to "+f.Name+" accepted")); err != nil {
 		return fmt.Sprintf("Discord refused to give %s; give it by hand.", roleMention(role.ID))
 	}
+	go logBotAction(s, f.GuildID, "bot_form_role", "📝 Form accepted",
+		fmt.Sprintf("%s got %s because their **%s** submission was accepted.", logWho(member.User), roleMention(role.ID), f.Name), member)
 	return fmt.Sprintf("Gave them %s.", roleMention(role.ID))
 }
 
