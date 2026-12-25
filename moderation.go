@@ -24,7 +24,7 @@ import (
 // Each command is shown by default only to members holding the matching Discord
 // permission (Moderate Members, Kick Members…) and checks it again when used, because
 // admins can open commands to anyone in Server Settings > Integrations. Every action is
-// written to the server's mod log channel (/settings logs) and, where it can be, sent to
+// written to the server's mod log channel (/logs) and, where it can be, sent to
 // the member by DM. Members whose highest role is level with or above the moderator's
 // (or the bot's) can't be acted on.
 
@@ -394,6 +394,7 @@ func checkHierarchy(s *discordgo.Session, i *discordgo.InteractionCreate, target
 // It returns the case, numbered if it was saved.
 func recordCase(s *discordgo.Session, c *modCase) *modCase {
 	c.CreatedAt = time.Now()
+	noteCase(c)
 	if servers != nil {
 		number, err := servers.AddCase(c)
 		if err != nil {
@@ -406,22 +407,12 @@ func recordCase(s *discordgo.Session, c *modCase) *modCase {
 	return c
 }
 
-// postModLog posts embed to the server's mod log channel, if it has one.
+// postModLog posts embed to the server's moderation log channel (/logs), if it has one.
 func postModLog(s *discordgo.Session, guildID string, embed *discordgo.MessageEmbed) {
-	postToLogChannel(s, guildID, func(g *guildSettings) string { return g.ModLogChannel }, embed)
-}
-
-func postToLogChannel(s *discordgo.Session, guildID string, channel func(*guildSettings) string, embed *discordgo.MessageEmbed) {
-	g := serverSettings(guildID)
-	if g == nil || channel(g) == "" {
-		return
-	}
-	_, err := s.ChannelMessageSendComplex(channel(g), &discordgo.MessageSend{
-		Embeds:          []*discordgo.MessageEmbed{embed},
-		AllowedMentions: &discordgo.MessageAllowedMentions{},
-	})
-	if err != nil {
-		appLogger.Warnf("Could not post to the log channel %s in %s: %v", channel(g), guildID, err)
+	if g := serverSettings(guildID); g != nil {
+		if channelID := g.logChannel(logModeration); channelID != "" {
+			sendLogEntry(s, guildID, channelID, "case", embed, nil)
+		}
 	}
 }
 
@@ -817,6 +808,9 @@ func (f purgeFilter) pick(msgs []*discordgo.Message) (ids []string, tooOld int) 
 
 func handlePurgeCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	startModeration(s, i, permManageMessages, "Manage Messages", func(opts cmdOpts) (string, error) {
+		if g := serverSettings(i.GuildID); g != nil && g.isLogChannel(i.ChannelID) && !g.Logs.Unprotected {
+			return "", userErrorf("This is a log channel, and its logs are protected. An admin can switch that off with `/logs protect`.")
+		}
 		amount, _ := optInt(opts, "amount")
 		f := purgeFilter{Now: time.Now()}
 		if u := optUser(i, opts, "member"); u != nil {
