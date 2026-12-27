@@ -238,6 +238,16 @@ func testServerStore(t *testing.T, store serverStore) {
 	if err := store.SaveSettings(g); err != nil {
 		t.Fatal(err)
 	}
+	if ids, err := store.CountGuilds(); err != nil || containsString(ids, "g1") {
+		t.Errorf("no member counts yet: %v, %v", ids, err)
+	}
+	g.Counts = memberCounts{Category: "c4", Members: "c5", All: "c6"}
+	if err := store.SaveSettings(g); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := store.CountGuilds(); err != nil || !containsString(ids, "g1") {
+		t.Errorf("servers with member counts: %v, %v", ids, err)
+	}
 	g.AutoRoles = append(g.AutoRoles, "mutated")
 	got, err := store.Settings("g1")
 	if err != nil || got.ModLogChannel != "c1" || got.WelcomeMessage != "hi {user}" || strings.Join(got.AutoRoles, ",") != "r1,r2" {
@@ -245,6 +255,9 @@ func testServerStore(t *testing.T, store serverStore) {
 	}
 	if got.logChannel("roles") != "c3" || strings.Join(got.Logs.Off, ",") != "voice_join" || !got.Logs.Bots || got.Logs.AlertRole != "r9" {
 		t.Fatalf("saved log settings: %+v", got.Logs)
+	}
+	if got.Counts != g.Counts {
+		t.Errorf("saved member counts: %+v", got.Counts)
 	}
 	got.AutoRoles = nil
 	if err := store.SaveSettings(got); err != nil {

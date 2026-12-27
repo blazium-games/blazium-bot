@@ -7,14 +7,15 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// /settings: one place for a server's welcome and goodbye messages and auto-roles. Shown by
-// default to Manage Server, like the other setup commands. Logs have their own command,
-// /logs (server_logs.go).
+// /settings: one place for a server's welcome and goodbye messages, auto-roles and member
+// counts. Shown by default to Manage Server, like the other setup commands. Logs have
+// their own command, /logs (server_logs.go).
 //
 //	/settings show
 //	/settings welcome   channel and message for new members (with a test send)
 //	/settings goodbye   channel and message for members who leave
 //	/settings autorole add|remove   roles every new member gets
+//	/settings counts    voice channels that show the member counts (server_counts.go)
 
 const (
 	welcomeMessageMax     = 1500
@@ -32,13 +33,16 @@ func settingsCommand() *SlashCommandHandler {
 			boolOpt("test", "Post a test message as if you had just "+who),
 		)
 	}
+	countsOn := boolOpt("on", "Make the channels? False deletes them")
+	countsOn.Required = true
 	return &SlashCommandHandler{
-		Name: "settings", Description: "Set up welcome and goodbye messages and auto-roles",
+		Name: "settings", Description: "Set up welcome and goodbye messages, auto-roles and member counts",
 		Handler: handleSettingsCommand, DefaultPermissions: &permManageGuild,
 		Options: []*discordgo.ApplicationCommandOption{
 			sub("show", "Show this server's settings"),
 			greeting("welcome", "joined"),
 			greeting("goodbye", "left"),
+			sub("counts", "Show the number of members, bots and both on three voice channels", countsOn),
 			{
 				Type: discordgo.ApplicationCommandOptionSubCommandGroup, Name: "autorole", Description: "Roles every new member gets",
 				Options: []*discordgo.ApplicationCommandOption{
@@ -98,6 +102,7 @@ func describeSettings(g *guildSettings) string {
 	} else {
 		b.WriteString(mentionAll(g.AutoRoles))
 	}
+	fmt.Fprintf(&b, "\n**Member counts**: %s", g.Counts.describe())
 	if (g.WelcomeChannel != "" || g.GoodbyeChannel != "" || len(g.AutoRoles) > 0) && !memberEventsEnabled() {
 		b.WriteString("\n\n⚠️ Joins and leaves aren't being received: the bot's host must turn on the Server Members intent " +
 			"(Discord Developer Portal, and DISCORD_MEMBERS_INTENT=true).")
@@ -159,6 +164,11 @@ func runSettings(s *discordgo.Session, i *discordgo.InteractionCreate, sub strin
 		return settingsGreeting(s, i, g, sub, opts)
 	case "autorole add", "autorole remove":
 		return settingsAutoRole(s, i, g, sub, opts)
+	case "counts":
+		if on, _ := optBool(opts, "on"); on {
+			return turnOnCounts(s, i.GuildID)
+		}
+		return turnOffCounts(s, i.GuildID)
 	}
 	return "", userErrorf("Unknown setting.")
 }

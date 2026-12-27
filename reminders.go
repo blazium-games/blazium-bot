@@ -343,18 +343,21 @@ func runRemind(i *discordgo.InteractionCreate, sub string, opts cmdOpts) (string
 // ============================================================================
 
 var (
-	restSessionMu sync.RWMutex
-	restSession   *discordgo.Session
-	remindersOnce sync.Once
+	restSessionMu  sync.RWMutex
+	restSession    *discordgo.Session
+	backgroundOnce sync.Once
 )
 
-// rememberSession keeps a connected session for background work such as reminders, and
-// starts the reminder loop the first time any shard is ready.
+// rememberSession keeps a connected session for background work (reminders and member
+// counts), and starts its loops the first time any shard is ready.
 func rememberSession(s *discordgo.Session, _ *discordgo.Ready) {
 	restSessionMu.Lock()
 	restSession = s
 	restSessionMu.Unlock()
-	remindersOnce.Do(func() { go reminderLoop() })
+	backgroundOnce.Do(func() {
+		go reminderLoop()
+		go countsLoop()
+	})
 }
 
 func currentSession() *discordgo.Session {

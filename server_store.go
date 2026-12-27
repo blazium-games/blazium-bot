@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// Where per-server settings (logs, welcome and goodbye messages, auto-roles), moderation
-// cases and posted log entries are kept. Postgres in production (server_db.go); the in-memory store
-// below backs the tests.
+// Where per-server settings (logs, welcome and goodbye messages, auto-roles, member
+// counts), moderation cases and posted log entries are kept. Postgres in production
+// (server_db.go); the in-memory store below backs the tests.
 
 type guildSettings struct {
 	GuildID           string
@@ -21,6 +21,7 @@ type guildSettings struct {
 	GoodbyeMessage    string   // same placeholders
 	AutoRoles         []string // given to every member who joins (bots are skipped)
 	Logs              logSettings
+	Counts            memberCounts // the member count channels (server_counts.go)
 }
 
 const (
@@ -49,6 +50,8 @@ type serverStore interface {
 	// Settings returns the server's settings; a server with none yet gets empty ones.
 	Settings(guildID string) (*guildSettings, error)
 	SaveSettings(g *guildSettings) error
+	// CountGuilds lists the servers that have member count channels.
+	CountGuilds() ([]string, error)
 
 	// AddCase saves a case and gives it the server's next number.
 	AddCase(c *modCase) (number int64, err error)
@@ -110,6 +113,18 @@ func (m *memServerStore) SaveSettings(g *guildSettings) error {
 	defer m.mu.Unlock()
 	m.settings[g.GuildID] = copySettings(g)
 	return nil
+}
+
+func (m *memServerStore) CountGuilds() ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []string{}
+	for id, g := range m.settings {
+		if g.Counts != (memberCounts{}) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 func (m *memServerStore) AddCase(c *modCase) (int64, error) {

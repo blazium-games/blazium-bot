@@ -562,6 +562,9 @@ func logChannelUpdate(s *discordgo.Session, e *discordgo.ChannelUpdate) {
 	if len(lines) == 0 {
 		return // only its position moved, or something that isn't shown
 	}
+	if g := serverSettings(e.GuildID); g != nil && len(lines) == 1 && old.Name != e.Name && g.Counts.isCountUpdate(e.ID, e.Name) {
+		return // the member counts went up or down
+	}
 	logChannelEvent(s, e.Channel, "channel_update", "🛠️ Channel changed", colorNotice, append([]string{inChannel(e.ID)}, lines...), actions...)
 }
 

@@ -48,6 +48,7 @@ func newPostgresServerStore(db *sql.DB) (*pgServerStore, error) {
 		)`,
 		`CREATE INDEX IF NOT EXISTS ` + tableModCases + `_user_idx ON ` + tableModCases + ` (guild_id, user_id)`,
 		`ALTER TABLE ` + tableGuildSettings + ` ADD COLUMN IF NOT EXISTS log_settings JSONB NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE ` + tableGuildSettings + ` ADD COLUMN IF NOT EXISTS member_counts JSONB NOT NULL DEFAULT '{}'`,
 		`CREATE TABLE IF NOT EXISTS ` + tableLogPosts + ` (
 			message_id TEXT PRIMARY KEY,
 			guild_id TEXT NOT NULL,
@@ -69,11 +70,11 @@ func (s *pgServerStore) Settings(guildID string) (*guildSettings, error) {
 	ctx, cancel := dbCtx()
 	defer cancel()
 	g := guildSettings{GuildID: guildID}
-	var roles, logs []byte
+	var roles, logs, counts []byte
 	err := s.db.QueryRowContext(ctx, `SELECT mod_log_channel, member_log_channel, message_log_channel, welcome_channel,
-		welcome_message, goodbye_channel, goodbye_message, auto_roles, log_settings FROM `+tableGuildSettings+` WHERE guild_id = $1`, guildID).
+		welcome_message, goodbye_channel, goodbye_message, auto_roles, log_settings, member_counts FROM `+tableGuildSettings+` WHERE guild_id = $1`, guildID).
 		Scan(&g.ModLogChannel, &g.MemberLogChannel, &g.MessageLogChannel, &g.WelcomeChannel, &g.WelcomeMessage,
-			&g.GoodbyeChannel, &g.GoodbyeMessage, &roles, &logs)
+			&g.GoodbyeChannel, &g.GoodbyeMessage, &roles, &logs, &counts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &g, nil
 	}
@@ -84,6 +85,9 @@ func (s *pgServerStore) Settings(guildID string) (*guildSettings, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(logs, &g.Logs); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(counts, &g.Counts); err != nil {
 		return nil, err
 	}
 	return &g, nil
@@ -102,17 +106,40 @@ func (s *pgServerStore) SaveSettings(g *guildSettings) error {
 	if err != nil {
 		return err
 	}
+	countsJSON, err := json.Marshal(g.Counts)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := dbCtx()
 	defer cancel()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO `+tableGuildSettings+` (guild_id, mod_log_channel, member_log_channel,
-		message_log_channel, welcome_channel, welcome_message, goodbye_channel, goodbye_message, auto_roles, log_settings, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+		message_log_channel, welcome_channel, welcome_message, goodbye_channel, goodbye_message, auto_roles, log_settings, member_counts, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
 		ON CONFLICT (guild_id) DO UPDATE SET mod_log_channel = $2, member_log_channel = $3, message_log_channel = $4,
 		welcome_channel = $5, welcome_message = $6, goodbye_channel = $7, goodbye_message = $8, auto_roles = $9,
-		log_settings = $10, updated_at = NOW()`,
+		log_settings = $10, member_counts = $11, updated_at = NOW()`,
 		g.GuildID, g.ModLogChannel, g.MemberLogChannel, g.MessageLogChannel, g.WelcomeChannel, g.WelcomeMessage,
-		g.GoodbyeChannel, g.GoodbyeMessage, string(rolesJSON), string(logsJSON))
+		g.GoodbyeChannel, g.GoodbyeMessage, string(rolesJSON), string(logsJSON), string(countsJSON))
 	return err
+}
+
+func (s *pgServerStore) CountGuilds() ([]string, error) {
+	ctx, cancel := dbCtx()
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, `SELECT guild_id FROM `+tableGuildSettings+` WHERE member_counts <> '{}'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 const modCaseColumns = `id, guild_id, number, action, user_id, moderator_id, reason, duration_seconds, created_at`
