@@ -2,6 +2,8 @@ module blaziumbot
 
 go 1.25.0
 
+toolchain go1.26.12
+
 require (
 	github.com/bwmarrin/discordgo v0.29.1-0.20260214123928-f43dd94faaac
 	github.com/gorilla/mux v1.8.1
